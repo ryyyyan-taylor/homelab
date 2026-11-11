@@ -584,12 +584,16 @@ Proxmox. Drive itself was left with its XFS partition intact, not wiped.
 | Auth | Authentik forward-auth (`pihole-proxy` app) — built-in admin password disabled |
 | Wildcard DNS | `address=/.lab.ryantaylor.tech/10.0.1.210` |
 | DNS config method | Pi-hole v6 FTL CLI — `/etc/dnsmasq.d/` is ignored in v6 |
+| Query DB retention | `database.maxDBdays = 7` (was 91 — see gotcha below) |
+| Rate limiting | Disabled (`dns.rateLimit.count = 0`) — all LAN clients arrive via the Velop DNS proxy as `10.0.1.1`, so a per-client limit throttled the whole house during the router's IQUERY floods |
 
 To update DNS entries (run on Proxmox host):
 ```bash
-pct exec 160 -- /usr/local/bin/pihole-FTL --config misc.dnsmasq_lines '["address=/.lab.ryantaylor.tech/10.0.1.210"]'
+pct exec 160 -- /usr/bin/pihole-FTL --config misc.dnsmasq_lines '["address=/.lab.ryantaylor.tech/10.0.1.210"]'
 pct exec 160 -- /usr/local/bin/pihole reloaddns
 ```
+
+**Known gotcha — per-minute DNS stall (fixed 2026-11-10):** with 91-day retention `pihole-FTL.db` grew to ~930 MB. On this 512 MB / 1-core LXC it couldn't stay in page cache, so FTL's once-a-minute DB job re-read it from disk (~35–40 MB/s, 100% CPU) and stopped answering DNS for ~7s at :01–:08 every minute — sites were slow on first load network-wide. Fixed by cutting retention to 7 days and recreating the DB. If it recurs, check `ls -la /etc/pihole/pihole-FTL.db` size first.
 
 ### Tailscale Subnet Router (CT 161)
 
