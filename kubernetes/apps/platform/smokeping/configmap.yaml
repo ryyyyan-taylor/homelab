@@ -28,8 +28,8 @@ data:
 
     ++ ISPHop
     menu = ISP Hop
-    title = ISP First Responding Hop (96.216.99.221)
-    host = 96.216.99.221
+    title = ISP First Responding Hop (96.216.99.217)
+    host = 96.216.99.217
 
     ++ Cloudflare
     menu = Cloudflare
