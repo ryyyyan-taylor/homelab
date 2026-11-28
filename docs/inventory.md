@@ -20,13 +20,14 @@ Single flat bridge — no VLANs.
 | Bridge | `vmbr0` |
 | Subnet | `10.0.1.0/24` |
 | Gateway | `10.0.1.1` |
+| Router | TP-Link Archer BE400 (replaced Linksys Velop 2026-11-28); WAN DNS uses ISP, not Pi-hole |
 
 IP convention: containers use `10.0.1.<CT ID>` (e.g. CT 152 → `10.0.1.152`).
 
 | Range | Managed by |
 |---|---|
-| `10.0.1.1 – 10.0.1.149` | Router DHCP |
-| `10.0.1.150+` | Static assignments (Proxmox host, LXCs, VMs) |
+| `10.0.1.2 – 10.0.1.140` | Router DHCP (120 min leases; clients get Pi-hole `10.0.1.160` as DNS) |
+| `10.0.1.135`, `10.0.1.150+` | Static assignments (Proxmox host, LXCs, VMs); `.135` sits inside the DHCP pool and is reserved on the router for the host MAC `d8:cb:8a:6f:da:b7` (a Hue bridge grabbed it before the reservation existed) |
 
 ### DNS Configuration
 
@@ -585,7 +586,7 @@ Proxmox. Drive itself was left with its XFS partition intact, not wiped.
 | Wildcard DNS | `address=/.lab.ryantaylor.tech/10.0.1.210` |
 | DNS config method | Pi-hole v6 FTL CLI — `/etc/dnsmasq.d/` is ignored in v6 |
 | Query DB retention | `database.maxDBdays = 7` (was 91 — see gotcha below) |
-| Rate limiting | Disabled (`dns.rateLimit.count = 0`) — all LAN clients arrive via the Velop DNS proxy as `10.0.1.1`, so a per-client limit throttled the whole house during the router's IQUERY floods |
+| Rate limiting | Disabled (`dns.rateLimit.count = 0`) — originally because the old Velop router proxied all LAN DNS as `10.0.1.1`, so a per-client limit throttled the whole house during its IQUERY floods. Since the 2026-11-28 router swap clients query Pi-hole directly, so a per-client limit could be re-enabled |
 
 To update DNS entries (run on Proxmox host):
 ```bash
