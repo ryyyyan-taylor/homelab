@@ -9,7 +9,31 @@ on:
       - '.github/workflows/spotify-tool.yaml'
 
 jobs:
+  # Rebuilds aren't reproducible; a needless one restarts the pod and kills running downloads
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      web: ${{ steps.filter.outputs.web }}
+      downloader: ${{ steps.filter.outputs.downloader }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        with:
+          filters: |
+            web:
+              - 'apps/spotify-tool/web/**'
+              - '.github/workflows/spotify-tool.yaml'
+            downloader:
+              - 'apps/spotify-tool/downloader/**'
+              - '.github/workflows/spotify-tool.yaml'
+
   build-web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -32,6 +56,8 @@ jobs:
             ghcr.io/ryyyyan-taylor/homelab-spotify-tool-web:${{ github.sha }}
 
   build-downloader:
+    needs: changes
+    if: needs.changes.outputs.downloader == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
