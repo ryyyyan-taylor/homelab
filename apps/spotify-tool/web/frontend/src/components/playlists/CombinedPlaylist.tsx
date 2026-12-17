@@ -134,9 +134,9 @@ export function CombinedPlaylist() {
                   onClick={() => handleSelectPlaylist(playlist.id, playlist.name)}
                   className="w-full flex items-center space-x-3 p-3 hover:bg-spotify-gray-400 rounded text-left"
                 >
-                  {playlist.images[0] ? (
+                  {playlist.images?.[0] ? (
                     <img
-                      src={playlist.images[0].url}
+                      src={playlist.images?.[0].url}
                       alt={playlist.name}
                       className="w-10 h-10 rounded"
                     />

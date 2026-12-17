@@ -246,9 +246,9 @@ export function LibraryView() {
                   onClick={(e) => handleTrackClick(e, item.track)}
                 >
                   <span className="text-spotify-gray-100 w-8 text-right">{index + 1}</span>
-                  {item.track.album.images[0] && (
+                  {item.track.album.images?.[0] && (
                     <img
-                      src={item.track.album.images[0].url}
+                      src={item.track.album.images?.[0].url}
                       alt={item.track.album.name}
                       className="w-10 h-10 rounded"
                     />
@@ -282,9 +282,9 @@ export function LibraryView() {
                     className="card cursor-pointer"
                     onClick={() => navigate(`/playlist/${playlist.id}`)}
                   >
-                    {playlist.images[0] ? (
+                    {playlist.images?.[0] ? (
                       <img
-                        src={playlist.images[0].url}
+                        src={playlist.images?.[0].url}
                         alt={playlist.name}
                         className="w-full aspect-square object-cover rounded mb-3"
                       />
