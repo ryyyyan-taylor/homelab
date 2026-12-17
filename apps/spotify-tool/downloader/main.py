@@ -28,12 +28,15 @@ ESTIMATED_TRACK_BYTES = 10 * 1024**2
 CLEANUP_INTERVAL_SECONDS = 3600
 DURATION_TOLERANCE_SECONDS = 10
 TRACK_CONCURRENCY = int(os.environ.get("TRACK_CONCURRENCY", "4"))
+EXTRACT_CONCURRENCY = int(os.environ.get("EXTRACT_CONCURRENCY", "2"))
 
 ACTIVE_STATUSES = ("queued", "downloading", "zipping")
 
 jobs: dict[str, dict] = {}
 queue: asyncio.Queue[str] = asyncio.Queue()
 thread_local = threading.local()
+# yt-dlp spawns a ~300MB Deno process per video to solve YouTube's JS challenges
+extract_slots = threading.Semaphore(EXTRACT_CONCURRENCY)
 
 
 class Track(BaseModel):
@@ -125,7 +128,9 @@ def download_track(track: Track, index: int, dest: Path) -> Path:
         "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "320"}],
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
-        ydl.download([source])
+        with extract_slots:
+            info = ydl.extract_info(source, download=False, process=False)
+        ydl.process_ie_result(info, download=True)
 
     mp3 = base.with_suffix(".mp3")
     if not mp3.exists():

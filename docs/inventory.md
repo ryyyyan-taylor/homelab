@@ -474,7 +474,7 @@ kubectl exec -n ntfy deploy/ntfy -- ntfy access <username> homelab-alerts read-w
 | Secrets | `spotify-tool/spotify-tool-secret` (SOPS: `spotify-tool-config/spotify-tool-secret.sops.yaml`) — `spotify-client-id`, `spotify-client-secret`, `session-secret` |
 | Spotify app | Its own Spotify app (not music-bot's grandfathered one), so it's subject to the Feb 2026 Web API changes: playlist `tracks`→`items`, `/playlists/{id}/items`, `/me/library` for save/remove/contains, search `limit` ≤ 10. `SpotifyService` normalizes responses back to the old shape. Redirect URI `https://spotify.lab.ryantaylor.tech/api/auth/callback` registered in the Developer Dashboard |
 | Resources (web) | req `cpu 25m / mem 64Mi`, lim `cpu 300m / mem 256Mi` — provisional |
-| Resources (downloader) | req `cpu 100m / mem 128Mi`, lim `cpu 3 / mem 1Gi` — sized for 4 concurrent yt-dlp + ffmpeg encodes; a serial job used ~600m |
+| Resources (downloader) | req `cpu 100m / mem 128Mi`, lim `cpu 3 / mem 1536Mi` — 4 concurrent tracks peak ~750Mi. yt-dlp spawns a ~300MB Deno process per video for YouTube JS challenges; 4 at once OOMKilled a 1Gi limit, so URL extraction is capped at `EXTRACT_CONCURRENCY` (2). Capping Deno's V8 heap instead crashes the solver (403s) |
 
 ### Filebrowser
 

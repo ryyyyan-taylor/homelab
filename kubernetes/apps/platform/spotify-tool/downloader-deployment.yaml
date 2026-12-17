@@ -45,7 +45,7 @@ spec:
               ephemeral-storage: 100Mi
             limits:
               cpu: 3000m
-              memory: 1Gi
+              memory: 1536Mi
               ephemeral-storage: 1Gi
       volumes:
         - name: downloads
