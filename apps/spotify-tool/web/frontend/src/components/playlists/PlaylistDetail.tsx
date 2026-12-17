@@ -5,8 +5,9 @@ import { playlistApi, downloadApi, combinedApi } from '@/services/api';
 import { LoadingSpinner } from '../common/LoadingSpinner';
 import { JOBS_QUERY_KEY, useDownloadJobs } from '../common/JobsMenu';
 import { useInfiniteScroll } from '@/hooks/useInfiniteScroll';
-import { ArrowLeft, Download, AlertCircle, ListPlus, UserPlus, FolderPlus, Copy, Check } from 'lucide-react';
+import { ArrowLeft, Download, AlertCircle, ListPlus, UserPlus, FolderPlus, Copy, Check, ClipboardPaste } from 'lucide-react';
 import { ContextMenu, MenuItem } from '../common/ContextMenu';
+import { ImportTracksModal } from './ImportTracksModal';
 import type { SpotifyTrack } from '@/types/spotify';
 
 const PAGE_SIZE = 50;
@@ -18,6 +19,7 @@ export function PlaylistDetail() {
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [copied, setCopied] = useState(false);
   const [isCopying, setIsCopying] = useState(false);
+  const [isImportOpen, setIsImportOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; track: SpotifyTrack } | null>(null);
   const { data: jobs } = useDownloadJobs();
   const activeJob = jobs?.find(
@@ -271,6 +273,15 @@ export function PlaylistDetail() {
             <span>{copied ? 'Copied' : 'Copy track list'}</span>
           </button>
 
+          <button
+            onClick={() => setIsImportOpen(true)}
+            className="flex items-center space-x-2 px-4 py-2 rounded-full border border-spotify-gray-100 text-white hover:border-white"
+            title="Paste a Title - Artist list and add the tracks"
+          >
+            <ClipboardPaste size={20} />
+            <span>Paste tracks</span>
+          </button>
+
           {downloadStatus && !downloadStatus.available && (
             <div className="flex items-center space-x-2 text-yellow-500 text-sm">
               <AlertCircle size={16} />
@@ -331,6 +342,18 @@ export function PlaylistDetail() {
           {isFetchingNextPage && <LoadingSpinner size="sm" />}
         </div>
       </div>
+
+      {isImportOpen && id && (
+        <ImportTracksModal
+          playlistId={id}
+          onClose={() => setIsImportOpen(false)}
+          onAdded={(count) => {
+            setIsImportOpen(false);
+            queryClient.invalidateQueries({ queryKey: ['playlistTracks', id] });
+            setNotice({ text: `Added ${count} ${count === 1 ? 'track' : 'tracks'} to the playlist.` });
+          }}
+        />
+      )}
 
       {/* Context Menu */}
       {contextMenu && (

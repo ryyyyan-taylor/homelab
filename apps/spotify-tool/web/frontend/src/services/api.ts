@@ -26,6 +26,24 @@ export interface DownloadJob {
   error?: string;
 }
 
+export interface MatchCandidate {
+  uri: string;
+  name: string;
+  artists: string[];
+  album: string;
+  albumImage?: string;
+  durationMs: number;
+  explicit: boolean;
+}
+
+export interface LineMatch {
+  line: string;
+  title: string;
+  artist: string;
+  status: 'matched' | 'check' | 'not_found';
+  candidates: MatchCandidate[];
+}
+
 const api = axios.create({
   baseURL: '/api',
   withCredentials: true
@@ -95,6 +113,11 @@ export const searchApi = {
     const { data } = await api.get<SearchResults>('/search', {
       params: { q: query, type: typeStr, limit }
     });
+    return data;
+  },
+
+  matchLines: async (lines: string[]) => {
+    const { data } = await api.post<LineMatch[]>('/search/match', { lines });
     return data;
   }
 };
