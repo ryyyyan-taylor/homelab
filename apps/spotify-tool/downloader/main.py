@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
 import uuid
 import zipfile
@@ -26,12 +27,13 @@ MIN_FREE_BYTES = int(float(os.environ.get("MIN_FREE_GB", "5")) * 1024**3)
 ESTIMATED_TRACK_BYTES = 10 * 1024**2
 CLEANUP_INTERVAL_SECONDS = 3600
 DURATION_TOLERANCE_SECONDS = 10
+TRACK_CONCURRENCY = int(os.environ.get("TRACK_CONCURRENCY", "4"))
 
 ACTIVE_STATUSES = ("queued", "downloading", "zipping")
 
 jobs: dict[str, dict] = {}
 queue: asyncio.Queue[str] = asyncio.Queue()
-ytmusic = YTMusic()
+thread_local = threading.local()
 
 
 class Track(BaseModel):
@@ -89,10 +91,16 @@ def artist_matches(track: Track, result: dict) -> bool:
     return any(w in f or f in w for w in wanted for f in found if f) or any(w in title for w in wanted)
 
 
+def ytmusic() -> YTMusic:
+    if not hasattr(thread_local, "client"):
+        thread_local.client = YTMusic()
+    return thread_local.client
+
+
 def find_video_id(track: Track) -> Optional[str]:
     query = f"{', '.join(track.artists)} - {track.title}"
     for search_filter in ("songs", "videos"):
-        results = ytmusic.search(query, filter=search_filter, limit=5)[:5]
+        results = ytmusic().search(query, filter=search_filter, limit=5)[:5]
         for result in results:
             if not result.get("videoId") or not artist_matches(track, result):
                 continue
@@ -141,17 +149,30 @@ async def run_job(job: dict):
     failed: list[str] = []
 
     update_job(job, status="downloading", startedAt=time.time(), message="Starting...")
-    for i, track in enumerate(tracks, start=1):
-        if job.get("cancelled"):
-            return
-        label = f"{', '.join(track.artists)} - {track.title}"
-        update_job(job, currentTrack=label, message=f"Downloading {i} of {len(tracks)}")
-        try:
-            downloaded.append(await asyncio.to_thread(download_track, track, i, work_dir))
-        except Exception as exc:
-            print(f"[{job['id']}] failed {label}: {exc}", flush=True)
-            failed.append(label)
-        update_job(job, completed=i, failed=failed)
+    slots = asyncio.Semaphore(TRACK_CONCURRENCY)
+    done = 0
+
+    async def process(i: int, track: Track):
+        nonlocal done
+        async with slots:
+            if job.get("cancelled"):
+                return
+            label = f"{', '.join(track.artists)} - {track.title}"
+            update_job(job, currentTrack=label)
+            started = time.time()
+            try:
+                downloaded.append(await asyncio.to_thread(download_track, track, i, work_dir))
+                print(f"[{job['id']}] {i}/{len(tracks)} {label} ({time.time() - started:.1f}s)", flush=True)
+            except Exception as exc:
+                print(f"[{job['id']}] failed {label}: {exc}", flush=True)
+                failed.append(label)
+            done += 1
+            update_job(job, completed=done, failed=failed, message=f"Downloading {done} of {len(tracks)}")
+
+    await asyncio.gather(*(process(i, t) for i, t in enumerate(tracks, start=1)))
+    if job.get("cancelled"):
+        return
+    downloaded.sort()
 
     if not downloaded:
         raise RuntimeError("No tracks could be downloaded")
