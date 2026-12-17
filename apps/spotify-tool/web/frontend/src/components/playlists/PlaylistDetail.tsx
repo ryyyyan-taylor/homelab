@@ -1,23 +1,28 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { playlistApi, downloadApi, combinedApi } from '@/services/api';
 import { LoadingSpinner } from '../common/LoadingSpinner';
+import { JOBS_QUERY_KEY, useDownloadJobs } from '../common/JobsMenu';
 import { useInfiniteScroll } from '@/hooks/useInfiniteScroll';
-import { ArrowLeft, Download, AlertCircle, ListPlus, UserPlus, FolderPlus } from 'lucide-react';
+import { ArrowLeft, Download, AlertCircle, ListPlus, UserPlus, FolderPlus, Copy, Check } from 'lucide-react';
 import { ContextMenu, MenuItem } from '../common/ContextMenu';
 import type { SpotifyTrack } from '@/types/spotify';
+
+const PAGE_SIZE = 50;
 
 export function PlaylistDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [isDownloading, setIsDownloading] = useState(false);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
-  const [downloadProgress, setDownloadProgress] = useState(0);
-  const [downloadMessage, setDownloadMessage] = useState('');
-  const progressIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [isCopying, setIsCopying] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; track: SpotifyTrack } | null>(null);
+  const { data: jobs } = useDownloadJobs();
+  const activeJob = jobs?.find(
+    (j) => j.playlistId === id && ['queued', 'downloading', 'zipping'].includes(j.status)
+  );
 
   // Check if download is available
   const { data: downloadStatus } = useQuery({
@@ -33,7 +38,7 @@ export function PlaylistDetail() {
     isFetchingNextPage
   } = useInfiniteQuery({
     queryKey: ['playlistTracks', id],
-    queryFn: ({ pageParam = 0 }) => playlistApi.getPlaylistTracks(id!, 100, pageParam),
+    queryFn: ({ pageParam = 0 }) => playlistApi.getPlaylistTracks(id!, PAGE_SIZE, pageParam),
     getNextPageParam: (lastPage, allPages) => {
       const totalFetched = allPages.reduce((acc, page) => acc + page.items.length, 0);
       return totalFetched < lastPage.total ? totalFetched : undefined;
@@ -110,66 +115,38 @@ export function PlaylistDetail() {
     }
   });
 
-  // Cleanup progress interval on unmount
-  useEffect(() => {
-    return () => {
-      if (progressIntervalRef.current) {
-        clearInterval(progressIntervalRef.current);
-      }
-    };
-  }, []);
+  const downloadMutation = useMutation({
+    mutationFn: () => downloadApi.startDownload(id!),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: JOBS_QUERY_KEY });
+      setNotice({ text: 'Download started. Track progress in the downloads menu (top right).' });
+    },
+    onError: (error: any) => {
+      setNotice({ text: error.response?.data?.message || 'Failed to start download', error: true });
+    }
+  });
 
-  const handleDownload = async () => {
+  const handleCopy = async () => {
     if (!id) return;
-
-    setIsDownloading(true);
-    setDownloadError(null);
-    setDownloadProgress(0);
-    setDownloadMessage('Starting download...');
-
+    setIsCopying(true);
+    setNotice(null);
     try {
-      // Start the download in background
-      await downloadApi.startDownload(id);
-
-      // Poll for progress
-      progressIntervalRef.current = setInterval(async () => {
-        try {
-          const progress = await downloadApi.getProgress(id);
-          setDownloadProgress(progress.progress);
-          setDownloadMessage(progress.message);
-
-          if (progress.status === 'error') {
-            setDownloadError(progress.error || 'Download failed');
-            if (progressIntervalRef.current) {
-              clearInterval(progressIntervalRef.current);
-            }
-            setIsDownloading(false);
-          } else if (progress.status === 'complete') {
-            if (progressIntervalRef.current) {
-              clearInterval(progressIntervalRef.current);
-            }
-            // Download the completed file
-            try {
-              await downloadApi.downloadFile(id);
-              setDownloadMessage('Download complete!');
-            } catch (error) {
-              console.error('File download failed:', error);
-              setDownloadError('Failed to download file');
-            }
-            setIsDownloading(false);
-          }
-        } catch (error) {
-          console.error('Error fetching progress:', error);
+      const lines: string[] = [];
+      for (let offset = 0; ; offset += PAGE_SIZE) {
+        const page = await playlistApi.getPlaylistTracks(id, PAGE_SIZE, offset);
+        for (const { track } of page.items) {
+          if (track?.name) lines.push(`${track.name} - ${track.artists?.map((a) => a.name).join(', ')}`);
         }
-      }, 2000);
-
-    } catch (error: any) {
-      console.error('Download failed:', error);
-      setDownloadError(
-        error.response?.data?.message ||
-        'Download failed. Please ensure spotdl is installed on the server.'
-      );
-      setIsDownloading(false);
+        if (offset + PAGE_SIZE >= page.total) break;
+      }
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (error) {
+      console.error('Copy failed:', error);
+      setNotice({ text: 'Failed to copy playlist', error: true });
+    } finally {
+      setIsCopying(false);
     }
   };
 
@@ -265,14 +242,16 @@ export function PlaylistDetail() {
       <div className="space-y-4 mb-6">
         <div className="flex items-center space-x-4">
           <button
-            onClick={handleDownload}
-            disabled={isDownloading || !downloadStatus?.available}
+            onClick={() => downloadMutation.mutate()}
+            disabled={downloadMutation.isPending || !!activeJob || !downloadStatus?.available}
             className="btn-primary flex items-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {isDownloading ? (
+            {downloadMutation.isPending || activeJob ? (
               <>
                 <LoadingSpinner size="sm" />
-                <span>Downloading...</span>
+                <span>
+                  {activeJob ? `Downloading ${activeJob.completed}/${activeJob.total}` : 'Starting...'}
+                </span>
               </>
             ) : (
               <>
@@ -282,32 +261,33 @@ export function PlaylistDetail() {
             )}
           </button>
 
-          {!downloadStatus?.available && (
+          <button
+            onClick={handleCopy}
+            disabled={isCopying}
+            className="flex items-center space-x-2 px-4 py-2 rounded-full border border-spotify-gray-100 text-white hover:border-white disabled:opacity-50"
+            title="Copy as Title - Artist, one per line"
+          >
+            {isCopying ? <LoadingSpinner size="sm" /> : copied ? <Check size={20} /> : <Copy size={20} />}
+            <span>{copied ? 'Copied' : 'Copy track list'}</span>
+          </button>
+
+          {downloadStatus && !downloadStatus.available && (
             <div className="flex items-center space-x-2 text-yellow-500 text-sm">
               <AlertCircle size={16} />
-              <span>Download not available - spotdl not installed</span>
+              <span>Downloads unavailable: {downloadStatus.message ?? 'downloader is not ready'}</span>
             </div>
           )}
         </div>
 
-        {isDownloading && (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-sm text-spotify-gray-100">
-              <span>{downloadMessage}</span>
-              <span>{downloadProgress}%</span>
-            </div>
-            <div className="w-full bg-spotify-gray-300 rounded-full h-2 overflow-hidden">
-              <div
-                className="bg-spotify-green h-full transition-all duration-300 ease-out"
-                style={{ width: `${downloadProgress}%` }}
-              />
-            </div>
-          </div>
-        )}
-
-        {downloadError && (
-          <div className="bg-red-500/10 border border-red-500/50 rounded p-3 text-red-400 text-sm">
-            {downloadError}
+        {notice && (
+          <div
+            className={`rounded p-3 text-sm border ${
+              notice.error
+                ? 'bg-red-500/10 border-red-500/50 text-red-400'
+                : 'bg-spotify-green/10 border-spotify-green/40 text-spotify-gray-100'
+            }`}
+          >
+            {notice.text}
           </div>
         )}
       </div>

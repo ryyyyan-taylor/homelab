@@ -5,6 +5,8 @@ metadata:
   namespace: spotify-tool
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: spotify-tool-downloader
@@ -18,6 +20,18 @@ spec:
           image: ghcr.io/ryyyyan-taylor/homelab-spotify-tool-downloader:latest
           ports:
             - containerPort: 8000
+          env:
+            - name: DOWNLOAD_DIR
+              value: /downloads
+            - name: RETENTION_DAYS
+              value: "3"
+            - name: MAX_STORAGE_GB
+              value: "15"
+            - name: MIN_FREE_GB
+              value: "5"
+          volumeMounts:
+            - name: downloads
+              mountPath: /downloads
           readinessProbe:
             httpGet:
               path: /health
@@ -28,6 +42,12 @@ spec:
             requests:
               cpu: 100m
               memory: 128Mi
+              ephemeral-storage: 100Mi
             limits:
               cpu: 1000m
               memory: 512Mi
+              ephemeral-storage: 1Gi
+      volumes:
+        - name: downloads
+          persistentVolumeClaim:
+            claimName: spotify-tool-downloads

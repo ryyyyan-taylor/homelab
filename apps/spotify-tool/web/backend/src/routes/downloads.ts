@@ -1,65 +1,92 @@
 import { Router } from 'express';
+import axios from 'axios';
 import { requireAuth, AuthenticatedRequest } from '../middleware/auth';
-import { downloaderClient } from '../services/downloaderClient';
+import { downloaderClient, DownloadTrack } from '../services/downloaderClient';
 
 const router = Router();
 
 router.use(requireAuth);
 
-// Get download progress
-router.get('/playlist/:id/progress', async (req: AuthenticatedRequest, res) => {
-  const progress = await downloaderClient.getProgress(req.params.id);
-  res.json(progress);
-});
+const PAGE_SIZE = 50;
 
-// Start playlist download in background (downloader service does the work)
+async function getOwnedJob(req: AuthenticatedRequest, jobId: string) {
+  try {
+    const job = await downloaderClient.getJob(jobId);
+    return job.userId === req.userId ? job : null;
+  } catch {
+    return null;
+  }
+}
+
+// Start a playlist download; the downloader works from this track list, never Spotify directly
 router.post('/playlist/:id', async (req: AuthenticatedRequest, res) => {
   const playlistId = req.params.id;
 
   try {
-    const existing = await downloaderClient.getProgress(playlistId);
-    if (existing.status === 'downloading' || existing.status === 'zipping') {
-      return res.json({
-        success: true,
-        message: 'Download already in progress',
-        status: existing.status
-      });
+    const playlist = await req.spotifyService!.getPlaylist(playlistId);
+
+    const tracks: DownloadTrack[] = [];
+    for (let offset = 0; ; offset += PAGE_SIZE) {
+      const page = await req.spotifyService!.getPlaylistTracks(playlistId, PAGE_SIZE, offset);
+      for (const { track } of page.items) {
+        if (!track?.name || !track.artists?.length) continue;
+        tracks.push({
+          title: track.name,
+          artists: track.artists.map((a: any) => a.name),
+          album: track.album?.name,
+          durationMs: track.duration_ms
+        });
+      }
+      if (!page.next) break;
     }
 
-    const playlistData = await req.spotifyService!.getPlaylist(playlistId);
-    const playlistUrl = `https://open.spotify.com/playlist/${playlistId}`;
-
-    const result = await downloaderClient.startDownload(playlistId, playlistUrl, playlistData.name);
-
-    res.json({
-      success: true,
-      message: result.message || 'Download started',
-      playlistId
-    });
+    const job = await downloaderClient.createJob(req.userId!, playlistId, playlist.name, tracks);
+    res.json(job);
   } catch (error) {
     console.error('Playlist download error:', error);
-    res.status(500).json({
+    const message = axios.isAxiosError(error)
+      ? error.response?.data?.detail || error.response?.data?.error?.message || error.message
+      : error instanceof Error ? error.message : 'Unknown error';
+    res.status(axios.isAxiosError(error) && error.response?.status === 507 ? 507 : 500).json({
       error: 'Failed to start download',
-      message: error instanceof Error ? error.message : 'Unknown error'
+      message
     });
   }
 });
 
-// Download the completed zip file — proxied straight through from the downloader service
-router.get('/playlist/:id/file', async (req: AuthenticatedRequest, res) => {
-  const playlistId = req.params.id;
+router.get('/jobs', async (req: AuthenticatedRequest, res) => {
+  try {
+    res.json(await downloaderClient.listJobs(req.userId!));
+  } catch (error) {
+    console.error('List jobs error:', error);
+    res.status(502).json({ error: 'Downloader service unreachable' });
+  }
+});
+
+router.delete('/jobs/:jobId', async (req: AuthenticatedRequest, res) => {
+  const job = await getOwnedJob(req, req.params.jobId);
+  if (!job) return res.status(404).json({ error: 'Job not found' });
+
+  await downloaderClient.deleteJob(job.id);
+  res.json({ success: true });
+});
+
+// Proxied straight through from the downloader service
+router.get('/jobs/:jobId/file', async (req: AuthenticatedRequest, res) => {
+  const job = await getOwnedJob(req, req.params.jobId);
+  if (!job || job.status !== 'complete') {
+    return res.status(404).json({ error: 'Download not found or not complete' });
+  }
 
   try {
-    const progress = await downloaderClient.getProgress(playlistId);
-    if (progress.status !== 'complete') {
-      return res.status(400).json({ error: 'Download not complete', status: progress.status });
-    }
-
-    const upstream = await downloaderClient.streamFile(playlistId);
+    const upstream = await downloaderClient.streamFile(job.id);
     res.setHeader('Content-Type', 'application/zip');
+    if (upstream.headers['content-length']) {
+      res.setHeader('Content-Length', String(upstream.headers['content-length']));
+    }
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="${progress.zipName || 'playlist.zip'}"`
+      `attachment; filename="${job.zipName!.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(job.zipName!)}`
     );
     upstream.data.pipe(res);
   } catch (error) {
@@ -68,16 +95,14 @@ router.get('/playlist/:id/file', async (req: AuthenticatedRequest, res) => {
   }
 });
 
-// Get download status/availability
 router.get('/status', async (req: AuthenticatedRequest, res) => {
   const status = await downloaderClient.checkStatus();
   res.json(status);
 });
 
-// Clean download cache
 router.post('/clean-cache', async (req: AuthenticatedRequest, res) => {
   try {
-    const result = await downloaderClient.cleanCache();
+    const result = await downloaderClient.cleanCache(req.userId!);
     res.json({ success: true, ...result });
   } catch (error) {
     console.error('Clean cache error:', error);

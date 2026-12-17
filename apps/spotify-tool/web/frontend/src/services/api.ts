@@ -10,6 +10,22 @@ import type {
   SpotifyArtist
 } from '@/types/spotify';
 
+export interface DownloadJob {
+  id: string;
+  playlistId: string;
+  playlistName: string;
+  status: 'queued' | 'downloading' | 'zipping' | 'complete' | 'error';
+  message: string;
+  total: number;
+  completed: number;
+  failed: string[];
+  currentTrack: string | null;
+  createdAt: number;
+  expiresAt?: number;
+  sizeBytes?: number;
+  error?: string;
+}
+
 const api = axios.create({
   baseURL: '/api',
   withCredentials: true
@@ -235,32 +251,22 @@ export const downloadApi = {
     return data;
   },
 
-  // Get download progress
-  getProgress: async (playlistId: string) => {
-    const { data } = await api.get<{
-      status: 'not_started' | 'downloading' | 'zipping' | 'complete' | 'error';
-      progress: number;
-      message: string;
-      error?: string;
-    }>(`/downloads/playlist/${playlistId}/progress`);
-    return data;
-  },
-
-  // Start playlist download in background
   startDownload: async (playlistId: string) => {
-    const { data } = await api.post<{
-      success: boolean;
-      message: string;
-      playlistId: string;
-    }>(`/downloads/playlist/${playlistId}`);
+    const { data } = await api.post<DownloadJob>(`/downloads/playlist/${playlistId}`);
     return data;
   },
 
-  // Download the completed file
-  downloadFile: (playlistId: string) => {
-    // Use window.open for direct browser download to avoid Cloudflare tunnel timeouts
-    window.open(`/api/downloads/playlist/${playlistId}/file`, '_blank');
+  listJobs: async () => {
+    const { data } = await api.get<DownloadJob[]>('/downloads/jobs');
+    return data;
   },
+
+  deleteJob: async (jobId: string) => {
+    await api.delete(`/downloads/jobs/${jobId}`);
+  },
+
+  // Direct browser download (not XHR) so large zips stream to disk instead of memory
+  fileUrl: (jobId: string) => `/api/downloads/jobs/${jobId}/file`,
 
   // Clean download cache
   cleanCache: async () => {

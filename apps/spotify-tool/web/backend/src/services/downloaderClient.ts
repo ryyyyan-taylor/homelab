@@ -6,12 +6,30 @@ const downloader = axios.create({
   timeout: 10_000
 });
 
-export interface DownloadProgress {
-  status: 'not_started' | 'downloading' | 'zipping' | 'complete' | 'error';
-  progress: number;
+export interface DownloadTrack {
+  title: string;
+  artists: string[];
+  album?: string;
+  durationMs?: number;
+}
+
+export interface DownloadJob {
+  id: string;
+  userId: string;
+  playlistId: string;
+  playlistName: string;
+  status: 'queued' | 'downloading' | 'zipping' | 'complete' | 'error';
   message: string;
-  error?: string;
+  total: number;
+  completed: number;
+  failed: string[];
+  currentTrack: string | null;
+  createdAt: number;
+  finishedAt?: number;
+  expiresAt?: number;
+  sizeBytes?: number;
   zipName?: string;
+  error?: string;
 }
 
 export const downloaderClient = {
@@ -24,23 +42,33 @@ export const downloaderClient = {
     }
   },
 
-  async startDownload(playlistId: string, playlistUrl: string, playlistName: string) {
-    const { data } = await downloader.post(`/download/${playlistId}`, { playlistUrl, playlistName });
+  async createJob(userId: string, playlistId: string, playlistName: string, tracks: DownloadTrack[]): Promise<DownloadJob> {
+    const { data } = await downloader.post('/jobs', { userId, playlistId, playlistName, tracks });
     return data;
   },
 
-  async getProgress(playlistId: string): Promise<DownloadProgress> {
-    const { data } = await downloader.get(`/download/${playlistId}/progress`);
+  async listJobs(userId: string): Promise<DownloadJob[]> {
+    const { data } = await downloader.get('/jobs', { params: { userId } });
+    return data;
+  },
+
+  async getJob(jobId: string): Promise<DownloadJob> {
+    const { data } = await downloader.get(`/jobs/${jobId}`);
+    return data;
+  },
+
+  async deleteJob(jobId: string) {
+    const { data } = await downloader.delete(`/jobs/${jobId}`);
     return data;
   },
 
   // Returns a readable stream of the zip so the route can pipe it straight through.
-  async streamFile(playlistId: string) {
-    return downloader.get(`/download/${playlistId}/file`, { responseType: 'stream' });
+  async streamFile(jobId: string) {
+    return downloader.get(`/jobs/${jobId}/file`, { responseType: 'stream', timeout: 0 });
   },
 
-  async cleanCache() {
-    const { data } = await downloader.post('/clean-cache');
+  async cleanCache(userId: string) {
+    const { data } = await downloader.post('/clean-cache', null, { params: { userId } });
     return data;
   }
 };

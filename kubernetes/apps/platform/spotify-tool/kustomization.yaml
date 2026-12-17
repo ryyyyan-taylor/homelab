@@ -3,6 +3,7 @@ kind: Kustomization
 namespace: spotify-tool
 resources:
   - web-pvc.yaml
+  - downloads-pvc.yaml
   - web-deployment.yaml
   - web-service.yaml
   - downloader-deployment.yaml

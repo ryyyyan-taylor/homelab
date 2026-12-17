@@ -6,6 +6,7 @@ import { Login } from './components/common/Login';
 import { LoadingSpinner } from './components/common/LoadingSpinner';
 import { Sidebar } from './components/common/Sidebar';
 import { Settings } from './components/common/Settings';
+import { JobsMenu } from './components/common/JobsMenu';
 import { SearchBar } from './components/search/SearchBar';
 import { LibraryView } from './components/library/LibraryView';
 import { ArtistManager } from './components/playlists/ArtistManager';
@@ -49,6 +50,7 @@ function App() {
           <h1 className="text-2xl font-bold text-white">Spotify Client</h1>
           <SearchBar />
           <div className="flex items-center space-x-4">
+            <JobsMenu />
             {user && (
               <div className="flex items-center space-x-2">
                 {user.images?.[0] && (

@@ -1,158 +1,239 @@
 import asyncio
+import json
+import os
 import re
 import shutil
 import time
+import uuid
 import zipfile
+from importlib.metadata import version
 from pathlib import Path
 from typing import Optional
 
+import yt_dlp
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
+from mutagen.easyid3 import EasyID3
 from pydantic import BaseModel
+from ytmusicapi import YTMusic
 
 app = FastAPI()
 
-TMP_DIR = Path("/tmp")
-CLEANUP_AGE_SECONDS = 60 * 60  # delete finished downloads after 1 hour, same as before
+DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads"))
+RETENTION_SECONDS = float(os.environ.get("RETENTION_DAYS", "3")) * 86400
+MAX_STORAGE_BYTES = int(float(os.environ.get("MAX_STORAGE_GB", "15")) * 1024**3)
+MIN_FREE_BYTES = int(float(os.environ.get("MIN_FREE_GB", "5")) * 1024**3)
+ESTIMATED_TRACK_BYTES = 10 * 1024**2
+CLEANUP_INTERVAL_SECONDS = 3600
+DURATION_TOLERANCE_SECONDS = 10
 
-# In-memory progress state, keyed by Spotify playlist ID. One replica only —
-# same tradeoff the original Node implementation made (progress state is
-# lost on restart, which is fine given downloads are short-lived).
-progress: dict[str, dict] = {}
+ACTIVE_STATUSES = ("queued", "downloading", "zipping")
+
+jobs: dict[str, dict] = {}
+queue: asyncio.Queue[str] = asyncio.Queue()
+ytmusic = YTMusic()
 
 
-class StartDownloadRequest(BaseModel):
-    playlistUrl: str
+class Track(BaseModel):
+    title: str
+    artists: list[str]
+    album: Optional[str] = None
+    durationMs: Optional[int] = None
+
+
+class CreateJobRequest(BaseModel):
+    userId: str
+    playlistId: str
     playlistName: str
+    tracks: list[Track]
 
 
 def sanitize_filename(name: str) -> str:
-    cleaned = re.sub(r"[^a-zA-Z0-9\s\-_]", "", name)
-    cleaned = re.sub(r"\s+", "-", cleaned.strip())
-    return cleaned[:100]
+    cleaned = re.sub(r"[^\w\s\-]", "", name, flags=re.UNICODE)
+    cleaned = re.sub(r"\s+", " ", cleaned.strip())
+    return cleaned[:100] or "untitled"
 
 
-async def spotdl_available() -> bool:
-    return shutil.which("spotdl") is not None
+def job_dir(job_id: str) -> Path:
+    return DOWNLOAD_DIR / job_id
 
 
-async def run_download(playlist_id: str, playlist_url: str, playlist_name: str):
-    safe_name = sanitize_filename(playlist_name)
-    download_dir = TMP_DIR / f"playlist-{playlist_id}-{int(time.time() * 1000)}"
-    download_dir.mkdir(parents=True, exist_ok=True)
+def save_job(job: dict):
+    path = job_dir(job["id"]) / "job.json"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({k: v for k, v in job.items() if k != "tracks"}))
+    tmp.replace(path)
 
-    progress[playlist_id] = {
-        "status": "downloading",
-        "progress": 0,
-        "message": "Starting download...",
+
+def update_job(job: dict, **fields):
+    job.update(fields)
+    save_job(job)
+
+
+def public_job(job: dict) -> dict:
+    return {k: v for k, v in job.items() if k not in ("tracks", "cancelled")}
+
+
+def dir_size(path: Path) -> int:
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+
+
+def find_video_id(track: Track) -> Optional[str]:
+    query = f"{', '.join(track.artists)} - {track.title}"
+    results = ytmusic.search(query, filter="songs", limit=5)
+    if track.durationMs:
+        target = track.durationMs / 1000
+        for result in results:
+            if result.get("videoId") and abs((result.get("duration_seconds") or 0) - target) <= DURATION_TOLERANCE_SECONDS:
+                return result["videoId"]
+    for result in results:
+        if result.get("videoId"):
+            return result["videoId"]
+    return None
+
+
+def download_track(track: Track, index: int, dest: Path) -> Path:
+    video_id = find_video_id(track)
+    source = f"https://music.youtube.com/watch?v={video_id}" if video_id else f"ytsearch1:{track.artists[0]} - {track.title} audio"
+
+    base = dest / sanitize_filename(f"{index:03d} - {', '.join(track.artists)} - {track.title}")
+    opts = {
+        "format": "bestaudio/best",
+        "outtmpl": f"{base}.%(ext)s",
+        "noplaylist": True,
+        "quiet": True,
+        "noprogress": True,
+        "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "320"}],
     }
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        ydl.download([source])
 
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "spotdl", "download", playlist_url,
-            "--output", str(download_dir),
-            "--format", "mp3",
-            "--bitrate", "320k",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+    mp3 = base.with_suffix(".mp3")
+    if not mp3.exists():
+        raise RuntimeError("no audio produced")
 
-        track_count = 0
-        completed_tracks = 0
-        stderr_lines: list[str] = []
-
-        async def read_stdout():
-            nonlocal track_count, completed_tracks
-            assert proc.stdout
-            async for raw_line in proc.stdout:
-                line = raw_line.decode(errors="replace")
-                if "Downloaded" in line:
-                    completed_tracks += 1
-                    if track_count > 0:
-                        pct = round((completed_tracks / track_count) * 100)
-                        progress[playlist_id] = {
-                            "status": "downloading",
-                            "progress": pct,
-                            "message": f"Downloaded {completed_tracks} of {track_count} tracks",
-                        }
-                else:
-                    match = re.search(r"(\d+)\s+tracks?", line)
-                    if match:
-                        track_count = int(match.group(1))
-
-        async def read_stderr():
-            assert proc.stderr
-            async for raw_line in proc.stderr:
-                stderr_lines.append(raw_line.decode(errors="replace"))
-
-        await asyncio.gather(read_stdout(), read_stderr())
-        return_code = await proc.wait()
-
-        if return_code != 0:
-            raise RuntimeError(f"spotdl exited with code {return_code}: {''.join(stderr_lines)}")
-
-        files = list(download_dir.iterdir())
-        if not files:
-            raise RuntimeError("No tracks were downloaded")
-
-        progress[playlist_id] = {
-            "status": "zipping",
-            "progress": 95,
-            "message": "Creating archive...",
-        }
-
-        zip_path = TMP_DIR / f"{safe_name}-{int(time.time() * 1000)}.zip"
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            for file in files:
-                zf.write(file, arcname=file.name)
-
-        shutil.rmtree(download_dir, ignore_errors=True)
-
-        progress[playlist_id] = {
-            "status": "complete",
-            "progress": 100,
-            "message": "Download complete",
-            "zipPath": str(zip_path),
-            "zipName": f"{safe_name}.zip",
-        }
-    except Exception as exc:
-        shutil.rmtree(download_dir, ignore_errors=True)
-        progress[playlist_id] = {
-            "status": "error",
-            "progress": 0,
-            "message": "Download failed",
-            "error": str(exc),
-        }
+    tags = EasyID3()
+    tags["title"] = track.title
+    tags["artist"] = track.artists
+    if track.album:
+        tags["album"] = track.album
+    tags["tracknumber"] = str(index)
+    tags.save(mp3)
+    return mp3
 
 
-def cleanup_stale_files():
+async def run_job(job: dict):
+    tracks: list[Track] = job["tracks"]
+    work_dir = job_dir(job["id"]) / "tracks"
+    work_dir.mkdir(exist_ok=True)
+    downloaded: list[Path] = []
+    failed: list[str] = []
+
+    update_job(job, status="downloading", startedAt=time.time(), message="Starting...")
+    for i, track in enumerate(tracks, start=1):
+        if job.get("cancelled"):
+            return
+        label = f"{', '.join(track.artists)} - {track.title}"
+        update_job(job, currentTrack=label, message=f"Downloading {i} of {len(tracks)}")
+        try:
+            downloaded.append(await asyncio.to_thread(download_track, track, i, work_dir))
+        except Exception as exc:
+            print(f"[{job['id']}] failed {label}: {exc}", flush=True)
+            failed.append(label)
+        update_job(job, completed=i, failed=failed)
+
+    if not downloaded:
+        raise RuntimeError("No tracks could be downloaded")
+
+    update_job(job, status="zipping", currentTrack=None, message="Creating archive...")
+    zip_path = job_dir(job["id"]) / f"{sanitize_filename(job['playlistName'])}.zip"
+
+    def build_zip():
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zf:
+            for mp3 in downloaded:
+                zf.write(mp3, arcname=mp3.name)
+                mp3.unlink()
+            if failed:
+                zf.writestr("failed.txt", "\n".join(failed) + "\n")
+
+    await asyncio.to_thread(build_zip)
+    shutil.rmtree(work_dir, ignore_errors=True)
+
     now = time.time()
-    for entry in TMP_DIR.iterdir():
-        if not entry.name.startswith("playlist-") and not (
-            entry.is_file() and entry.suffix == ".zip"
-        ):
+    summary = f"{len(downloaded)} of {len(tracks)} tracks"
+    if failed:
+        summary += f", {len(failed)} not found"
+    update_job(
+        job,
+        status="complete",
+        message=summary,
+        zipName=zip_path.name,
+        sizeBytes=zip_path.stat().st_size,
+        finishedAt=now,
+        expiresAt=now + RETENTION_SECONDS,
+    )
+
+
+async def worker():
+    while True:
+        job_id = await queue.get()
+        job = jobs.get(job_id)
+        if not job or job.get("cancelled"):
             continue
         try:
-            age = now - entry.stat().st_mtime
-            if age > CLEANUP_AGE_SECONDS:
-                if entry.is_dir():
-                    shutil.rmtree(entry, ignore_errors=True)
-                else:
-                    entry.unlink(missing_ok=True)
-        except FileNotFoundError:
-            pass
+            await run_job(job)
+        except Exception as exc:
+            now = time.time()
+            shutil.rmtree(job_dir(job_id) / "tracks", ignore_errors=True)
+            update_job(job, status="error", message="Download failed", error=str(exc),
+                       currentTrack=None, finishedAt=now, expiresAt=now + RETENTION_SECONDS)
+        if job.get("cancelled"):
+            delete_job(job_id)
+
+
+def delete_job(job_id: str):
+    jobs.pop(job_id, None)
+    shutil.rmtree(job_dir(job_id), ignore_errors=True)
+
+
+def load_jobs():
+    DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    for meta in DOWNLOAD_DIR.glob("*/job.json"):
+        try:
+            job = json.loads(meta.read_text())
+        except (OSError, json.JSONDecodeError):
+            shutil.rmtree(meta.parent, ignore_errors=True)
+            continue
+        if job["status"] in ACTIVE_STATUSES:
+            now = time.time()
+            shutil.rmtree(meta.parent / "tracks", ignore_errors=True)
+            job.update(status="error", message="Interrupted by restart", error="The downloader restarted mid-job",
+                       currentTrack=None, finishedAt=now, expiresAt=now + RETENTION_SECONDS)
+            meta.write_text(json.dumps(job))
+        jobs[job["id"]] = job
+
+
+def cleanup_expired():
+    now = time.time()
+    for job_id, job in list(jobs.items()):
+        if job["status"] not in ACTIVE_STATUSES and job.get("expiresAt", 0) < now:
+            delete_job(job_id)
+    for entry in DOWNLOAD_DIR.iterdir():
+        if entry.is_dir() and entry.name not in jobs:
+            shutil.rmtree(entry, ignore_errors=True)
 
 
 async def periodic_cleanup():
     while True:
-        cleanup_stale_files()
-        await asyncio.sleep(CLEANUP_AGE_SECONDS)
+        cleanup_expired()
+        await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)
 
 
 @app.on_event("startup")
 async def on_startup():
-    cleanup_stale_files()
+    load_jobs()
     asyncio.create_task(periodic_cleanup())
+    asyncio.create_task(worker())
 
 
 @app.get("/health")
@@ -162,66 +243,105 @@ async def health():
 
 @app.get("/status")
 async def status():
-    if not await spotdl_available():
-        return {"available": False, "message": "spotdl is not installed"}
-    proc = await asyncio.create_subprocess_exec(
-        "spotdl", "--version",
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    stdout, _ = await proc.communicate()
-    return {"available": True, "version": stdout.decode().strip()}
+    usage = shutil.disk_usage(DOWNLOAD_DIR)
+    return {
+        "available": shutil.which("ffmpeg") is not None,
+        "version": f"yt-dlp {version('yt-dlp')}",
+        "usedBytes": dir_size(DOWNLOAD_DIR),
+        "maxBytes": MAX_STORAGE_BYTES,
+        "diskFreeBytes": usage.free,
+        "retentionDays": RETENTION_SECONDS / 86400,
+    }
 
 
-@app.post("/download/{playlist_id}")
-async def start_download(playlist_id: str, body: StartDownloadRequest):
-    if not await spotdl_available():
-        raise HTTPException(status_code=503, detail="spotdl not installed")
+@app.post("/jobs")
+async def create_job(body: CreateJobRequest):
+    for job in jobs.values():
+        if job["userId"] == body.userId and job["playlistId"] == body.playlistId and job["status"] in ACTIVE_STATUSES:
+            return public_job(job)
 
-    existing = progress.get(playlist_id)
-    if existing and existing["status"] in ("downloading", "zipping"):
-        return {"success": True, "message": "Download already in progress", "status": existing["status"]}
+    if not body.tracks:
+        raise HTTPException(status_code=400, detail="Playlist has no downloadable tracks")
 
-    asyncio.create_task(run_download(playlist_id, body.playlistUrl, body.playlistName))
-    return {"success": True, "message": "Download started", "playlistId": playlist_id}
+    estimate = len(body.tracks) * ESTIMATED_TRACK_BYTES
+    reserved = sum(len(j["tracks"]) * ESTIMATED_TRACK_BYTES for j in jobs.values() if j["status"] in ACTIVE_STATUSES)
+    used = dir_size(DOWNLOAD_DIR)
+    if used + reserved + estimate > MAX_STORAGE_BYTES:
+        raise HTTPException(
+            status_code=507,
+            detail=f"Not enough download storage (~{estimate / 1024**3:.1f} GB needed). Delete finished downloads and try again.",
+        )
+    if shutil.disk_usage(DOWNLOAD_DIR).free - reserved - estimate < MIN_FREE_BYTES:
+        raise HTTPException(status_code=507, detail="Node disk is too full to start this download")
+
+    job_id = uuid.uuid4().hex
+    job_dir(job_id).mkdir(parents=True)
+    job = {
+        "id": job_id,
+        "userId": body.userId,
+        "playlistId": body.playlistId,
+        "playlistName": body.playlistName,
+        "status": "queued",
+        "message": "Waiting for other downloads to finish",
+        "total": len(body.tracks),
+        "completed": 0,
+        "failed": [],
+        "currentTrack": None,
+        "createdAt": time.time(),
+        "tracks": body.tracks,
+    }
+    jobs[job_id] = job
+    save_job(job)
+    await queue.put(job_id)
+    return public_job(job)
 
 
-@app.get("/download/{playlist_id}/progress")
-async def get_progress(playlist_id: str):
-    return progress.get(playlist_id, {"status": "not_started", "progress": 0, "message": "Download not started"})
+@app.get("/jobs")
+async def list_jobs(userId: str):
+    user_jobs = [public_job(j) for j in jobs.values() if j["userId"] == userId]
+    return sorted(user_jobs, key=lambda j: j["createdAt"], reverse=True)
 
 
-@app.get("/download/{playlist_id}/file")
-async def get_file(playlist_id: str):
-    entry = progress.get(playlist_id)
-    if not entry or entry["status"] != "complete":
+@app.get("/jobs/{job_id}")
+async def get_job(job_id: str):
+    job = jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return public_job(job)
+
+
+@app.get("/jobs/{job_id}/file")
+async def get_file(job_id: str):
+    job = jobs.get(job_id)
+    if not job or job["status"] != "complete":
         raise HTTPException(status_code=404, detail="Download not found or not complete")
-
-    zip_path = Path(entry["zipPath"])
+    zip_path = job_dir(job_id) / job["zipName"]
     if not zip_path.exists():
-        del progress[playlist_id]
+        delete_job(job_id)
         raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(zip_path, media_type="application/zip", filename=job["zipName"])
 
-    return FileResponse(zip_path, media_type="application/zip", filename=entry["zipName"])
+
+@app.delete("/jobs/{job_id}")
+async def remove_job(job_id: str):
+    job = jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    job["cancelled"] = True
+    if job["status"] in ("downloading", "zipping"):
+        job["message"] = "Cancelling..."
+    else:
+        delete_job(job_id)
+    return {"success": True}
 
 
 @app.post("/clean-cache")
-async def clean_cache():
-    deleted_count = 0
-    freed_bytes = 0
-
-    for entry in TMP_DIR.iterdir():
-        if entry.is_dir() and entry.name.startswith("playlist-"):
-            freed_bytes += sum(f.stat().st_size for f in entry.rglob("*") if f.is_file())
-            shutil.rmtree(entry, ignore_errors=True)
-            deleted_count += 1
-        elif entry.is_file() and entry.suffix == ".zip":
-            freed_bytes += entry.stat().st_size
-            entry.unlink(missing_ok=True)
-            deleted_count += 1
-
-    return {
-        "deletedCount": deleted_count,
-        "freedBytes": freed_bytes,
-        "freedMB": f"{freed_bytes / (1024 * 1024):.2f}",
-    }
+async def clean_cache(userId: str):
+    freed = 0
+    deleted = 0
+    for job_id, job in list(jobs.items()):
+        if job["userId"] == userId and job["status"] not in ACTIVE_STATUSES:
+            freed += dir_size(job_dir(job_id))
+            delete_job(job_id)
+            deleted += 1
+    return {"deletedCount": deleted, "freedBytes": freed, "freedMB": f"{freed / (1024 * 1024):.2f}"}
