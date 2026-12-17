@@ -150,7 +150,7 @@ All services below are deployed via ArgoCD (app-of-apps pattern). Source of trut
 | 16 | uptime-kuma | `uptime-kuma` | Synthetic uptime checks for all services |
 | 17 | homepage | `homepage` | Dashboard landing page at `lab.ryantaylor.tech` |
 | 1 | argocd-image-updater | `argocd` | Watches image registries and auto-updates app image tags |
-| 2 | argocd-image-updater-config | `argocd` | `ImageUpdater` CR wiring `music-bot`/`dash` annotations into the wave-1 controller |
+| 2 | argocd-image-updater-config | `argocd` | `ImageUpdater` CR wiring `music-bot`/`dash`/`spotify-tool` annotations into the wave-1 controller |
 | 18 | dash-config | `dash` | SOPS secrets (Proxmox + Semaphore API tokens) for homelab-dash |
 | 19 | dash | `dash` | Custom homelab dashboard (Go + Svelte) at `dash.lab.ryantaylor.tech` |
 | 21 | semaphore-config | `semaphore` | SOPS secrets + IngressRoute for Semaphore |
@@ -410,7 +410,7 @@ kubectl exec -n ntfy deploy/ntfy -- ntfy access <username> homelab-alerts read-w
 | Purpose | Watches ghcr.io for new image tags and writes the new tag back to git (ArgoCD then syncs the commit as usual) |
 | Registry | `ghcr.io` — credentials from `argocd/ghcr-credentials` Secret (not in repo — create manually after rebuild) |
 | Credentials secret | Opaque secret, 3 keys: `username` + `password` (GitHub PAT, needs `repo` scope — doubles as git write-back creds) and `.dockerconfigjson` (registry pull auth; v1.1.x requires the standard docker-registry field, plain `username`/`password` alone 404s with "does not have a field '.dockerconfigjson'"). Recreate: `kubectl -n argocd create secret generic ghcr-credentials --from-literal=username=ryyyyan-taylor --from-literal=password=<github-pat>`, then patch in `.dockerconfigjson` built from those same two values (`{"auths":{"ghcr.io":{"username":...,"password":...,"auth":"<base64 user:pass>"}}}`, base64-encoded as the secret value) |
-| Config | `platform/argocd-image-updater-config` app deploys an `ImageUpdater` CR (`annotation-based`) with `applicationRefs: [{namePattern: music-bot, useAnnotations: true}, {namePattern: dash, useAnnotations: true}]` — v1.1.x is a controller-runtime rewrite that only reconciles apps referenced by an `ImageUpdater` CR; the legacy `argocd-image-updater.argoproj.io/*` Application annotations are inert without one |
+| Config | `platform/argocd-image-updater-config` app deploys an `ImageUpdater` CR (`annotation-based`) with `applicationRefs: [{namePattern: music-bot, useAnnotations: true}, {namePattern: dash, useAnnotations: true}, {namePattern: spotify-tool, useAnnotations: true}]` — v1.1.x is a controller-runtime rewrite that only reconciles apps referenced by an `ImageUpdater` CR; the legacy `argocd-image-updater.argoproj.io/*` Application annotations are inert without one |
 | Notes | Per-app annotations set `write-back-method: git:secret:argocd/ghcr-credentials` (not bare `git`, which defaults to ArgoCD's own repo creds — this repo has none, since it's added as a public/anonymous read-only source). `update-strategy: digest` with `image-list: alias=image:latest` (explicit tag needed — no constraint errors otherwise). Writes back to a per-app `.argocd-source-<app>.yaml` (ArgoCD's own parameter-override convention, auto-picked-up alongside the Kustomize path) pinning `image:latest@sha256:...` — not a change to the Deployment manifest itself |
 
 ### whoami (SSO smoke test)

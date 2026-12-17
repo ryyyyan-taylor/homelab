@@ -9,3 +9,5 @@ spec:
       useAnnotations: true
     - namePattern: dash
       useAnnotations: true
+    - namePattern: spotify-tool
+      useAnnotations: true
