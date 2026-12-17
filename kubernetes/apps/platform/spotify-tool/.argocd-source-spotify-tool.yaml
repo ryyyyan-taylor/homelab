@@ -1,4 +1,4 @@
 kustomize:
   images:
   - ghcr.io/ryyyyan-taylor/homelab-spotify-tool-web:latest@sha256:1126877510f2ecfaa03ee39940e5fd2578d9a0070d67b06ee8a86baa6e29c086
-  - ghcr.io/ryyyyan-taylor/homelab-spotify-tool-downloader:latest@sha256:1e3e2d3caab61bdd9c9fd087a154ab46d2f2039f6fcd999703cbfd2fa7d05bb0
+  - ghcr.io/ryyyyan-taylor/homelab-spotify-tool-downloader:latest@sha256:d132ac05329aade94d759991a6579ca98a21be98a04dc9912cb2578c586fbdaf
