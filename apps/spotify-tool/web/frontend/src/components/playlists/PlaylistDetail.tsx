@@ -142,9 +142,9 @@ export function PlaylistDetail() {
       await navigator.clipboard.writeText(lines.join('\n'));
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch (error) {
+    } catch (error: any) {
       console.error('Copy failed:', error);
-      setNotice({ text: 'Failed to copy playlist', error: true });
+      setNotice({ text: error.response?.data?.message || 'Failed to copy playlist', error: true });
     } finally {
       setIsCopying(false);
     }

@@ -5,6 +5,9 @@ const SPOTIFY_ACCOUNTS_BASE = 'https://accounts.spotify.com';
 const LIBRARY_BATCH_SIZE = 40;
 const SEARCH_MAX_LIMIT = 10;
 
+export const NOT_OWNED_PLAYLIST_MESSAGE =
+  'Spotify only lets this app read tracks from playlists you own or collaborate on';
+
 // Feb 2026 API renamed playlist tracks->items and track->item; keep the old shape for callers
 function normalizePlaylistItem(item: any) {
   return item && { ...item, track: item.item ?? item.track };

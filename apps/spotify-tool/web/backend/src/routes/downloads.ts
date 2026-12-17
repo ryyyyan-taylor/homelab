@@ -2,6 +2,7 @@ import { Router } from 'express';
 import axios from 'axios';
 import { requireAuth, AuthenticatedRequest } from '../middleware/auth';
 import { downloaderClient, DownloadTrack } from '../services/downloaderClient';
+import { NOT_OWNED_PLAYLIST_MESSAGE } from '../services/spotifyService';
 
 const router = Router();
 
@@ -44,10 +45,13 @@ router.post('/playlist/:id', async (req: AuthenticatedRequest, res) => {
     res.json(job);
   } catch (error) {
     console.error('Playlist download error:', error);
-    const message = axios.isAxiosError(error)
-      ? error.response?.data?.detail || error.response?.data?.error?.message || error.message
-      : error instanceof Error ? error.message : 'Unknown error';
-    res.status(axios.isAxiosError(error) && error.response?.status === 507 ? 507 : 500).json({
+    const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+    const message = status === 403
+      ? NOT_OWNED_PLAYLIST_MESSAGE
+      : axios.isAxiosError(error)
+        ? error.response?.data?.detail || error.response?.data?.error?.message || error.message
+        : error instanceof Error ? error.message : 'Unknown error';
+    res.status(status === 403 || status === 507 ? status : 500).json({
       error: 'Failed to start download',
       message
     });

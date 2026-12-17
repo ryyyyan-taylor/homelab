@@ -78,23 +78,34 @@ def dir_size(path: Path) -> int:
     return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
 
 
+def normalize(text: str) -> str:
+    return re.sub(r"\W", "", text.lower())
+
+
+def artist_matches(track: Track, result: dict) -> bool:
+    wanted = [normalize(a) for a in track.artists if normalize(a)]
+    found = [normalize(a["name"]) for a in result.get("artists") or [] if a.get("name")]
+    title = normalize(result.get("title") or "")
+    return any(w in f or f in w for w in wanted for f in found if f) or any(w in title for w in wanted)
+
+
 def find_video_id(track: Track) -> Optional[str]:
     query = f"{', '.join(track.artists)} - {track.title}"
-    results = ytmusic.search(query, filter="songs", limit=5)
-    if track.durationMs:
-        target = track.durationMs / 1000
+    for search_filter in ("songs", "videos"):
+        results = ytmusic.search(query, filter=search_filter, limit=5)[:5]
         for result in results:
-            if result.get("videoId") and abs((result.get("duration_seconds") or 0) - target) <= DURATION_TOLERANCE_SECONDS:
+            if not result.get("videoId") or not artist_matches(track, result):
+                continue
+            if not track.durationMs or abs((result.get("duration_seconds") or 0) - track.durationMs / 1000) <= DURATION_TOLERANCE_SECONDS:
                 return result["videoId"]
-    for result in results:
-        if result.get("videoId"):
-            return result["videoId"]
     return None
 
 
 def download_track(track: Track, index: int, dest: Path) -> Path:
     video_id = find_video_id(track)
-    source = f"https://music.youtube.com/watch?v={video_id}" if video_id else f"ytsearch1:{track.artists[0]} - {track.title} audio"
+    if not video_id:
+        raise RuntimeError("no match on YouTube Music")
+    source = f"https://music.youtube.com/watch?v={video_id}"
 
     base = dest / sanitize_filename(f"{index:03d} - {', '.join(track.artists)} - {track.title}")
     opts = {

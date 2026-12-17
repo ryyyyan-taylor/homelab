@@ -1,5 +1,7 @@
 import { Router } from 'express';
+import axios from 'axios';
 import { requireAuth, AuthenticatedRequest } from '../middleware/auth';
+import { NOT_OWNED_PLAYLIST_MESSAGE } from '../services/spotifyService';
 
 const router = Router();
 
@@ -40,6 +42,9 @@ router.get('/:id/tracks', async (req: AuthenticatedRequest, res) => {
     res.json(tracks);
   } catch (error) {
     console.error('Get playlist tracks error:', error);
+    if (axios.isAxiosError(error) && error.response?.status === 403) {
+      return res.status(403).json({ error: 'Failed to get playlist tracks', message: NOT_OWNED_PLAYLIST_MESSAGE });
+    }
     res.status(500).json({ error: 'Failed to get playlist tracks' });
   }
 });
