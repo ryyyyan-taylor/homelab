@@ -295,7 +295,7 @@ export function LibraryView() {
                     )}
                     <h3 className="text-white font-semibold truncate">{playlist.name}</h3>
                     <p className="text-spotify-gray-100 text-sm truncate">
-                      {playlist.tracks.total} tracks
+                      {playlist.tracks?.total ?? 0} tracks
                     </p>
                   </div>
                 ))}

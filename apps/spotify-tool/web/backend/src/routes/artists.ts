@@ -83,7 +83,7 @@ router.get('/playlists/detect', async (req: AuthenticatedRequest, res) => {
               artist_name: artist.name,
               playlist_id: playlist.id,
               playlist_name: playlist.name,
-              track_count: playlist.tracks.total,
+              track_count: playlist.tracks?.total ?? 0,
               playlist_images: playlist.images
             });
           }

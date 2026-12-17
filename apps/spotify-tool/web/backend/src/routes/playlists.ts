@@ -54,7 +54,6 @@ router.post('/', async (req: AuthenticatedRequest, res) => {
     }
 
     const playlist = await req.spotifyService!.createPlaylist(
-      req.userId!,
       name,
       description,
       isPublic !== false

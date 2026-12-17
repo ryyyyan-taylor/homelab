@@ -2,6 +2,22 @@ import axios, { AxiosInstance } from 'axios';
 
 const SPOTIFY_API_BASE = 'https://api.spotify.com/v1';
 const SPOTIFY_ACCOUNTS_BASE = 'https://accounts.spotify.com';
+const LIBRARY_BATCH_SIZE = 40;
+const SEARCH_MAX_LIMIT = 10;
+
+// Feb 2026 API renamed playlist tracks->items and track->item; keep the old shape for callers
+function normalizePlaylistItem(item: any) {
+  return item && { ...item, track: item.item ?? item.track };
+}
+
+function normalizePlaylist(playlist: any) {
+  if (!playlist) return playlist;
+  const items = playlist.items ?? playlist.tracks;
+  return {
+    ...playlist,
+    tracks: items?.items ? { ...items, items: items.items.map(normalizePlaylistItem) } : items
+  };
+}
 
 export class SpotifyService {
   private api: AxiosInstance;
@@ -175,10 +191,14 @@ export class SpotifyService {
       params: {
         q: query,
         type: types.join(','),
-        limit
+        limit: Math.min(limit, SEARCH_MAX_LIMIT)
       }
     });
-    return response.data;
+    const data = response.data;
+    if (data.playlists?.items) {
+      data.playlists.items = data.playlists.items.map(normalizePlaylist);
+    }
+    return data;
   }
 
   // ============ PLAYLISTS ============
@@ -186,23 +206,23 @@ export class SpotifyService {
     const response = await this.api.get('/me/playlists', {
       params: { limit, offset }
     });
-    return response.data;
+    return { ...response.data, items: response.data.items.map(normalizePlaylist) };
   }
 
   async getPlaylist(playlistId: string) {
     const response = await this.api.get(`/playlists/${playlistId}`);
-    return response.data;
+    return normalizePlaylist(response.data);
   }
 
   async getPlaylistTracks(playlistId: string, limit: number = 100, offset: number = 0) {
-    const response = await this.api.get(`/playlists/${playlistId}/tracks`, {
+    const response = await this.api.get(`/playlists/${playlistId}/items`, {
       params: { limit, offset }
     });
-    return response.data;
+    return { ...response.data, items: response.data.items.map(normalizePlaylistItem) };
   }
 
-  async createPlaylist(userId: string, name: string, description?: string, isPublic: boolean = true) {
-    const response = await this.api.post(`/users/${userId}/playlists`, {
+  async createPlaylist(name: string, description?: string, isPublic: boolean = true) {
+    const response = await this.api.post('/me/playlists', {
       name,
       description,
       public: isPublic
@@ -224,20 +244,20 @@ export class SpotifyService {
     const body: any = { uris };
     if (position !== undefined) body.position = position;
 
-    const response = await this.api.post(`/playlists/${playlistId}/tracks`, body);
+    const response = await this.api.post(`/playlists/${playlistId}/items`, body);
     return response.data;
   }
 
   async removeTracksFromPlaylist(playlistId: string, uris: string[]) {
-    const tracks = uris.map(uri => ({ uri }));
-    const response = await this.api.delete(`/playlists/${playlistId}/tracks`, {
-      data: { tracks }
+    const items = uris.map(uri => ({ uri }));
+    const response = await this.api.delete(`/playlists/${playlistId}/items`, {
+      data: { items }
     });
     return response.data;
   }
 
   async reorderPlaylistTracks(playlistId: string, rangeStart: number, insertBefore: number, rangeLength: number = 1) {
-    const response = await this.api.put(`/playlists/${playlistId}/tracks`, {
+    const response = await this.api.put(`/playlists/${playlistId}/items`, {
       range_start: rangeStart,
       insert_before: insertBefore,
       range_length: rangeLength
@@ -253,21 +273,32 @@ export class SpotifyService {
     return response.data;
   }
 
+  private async modifyLibrary(method: 'put' | 'delete', type: string, ids: string[]) {
+    for (let i = 0; i < ids.length; i += LIBRARY_BATCH_SIZE) {
+      const uris = ids.slice(i, i + LIBRARY_BATCH_SIZE).map(id => `spotify:${type}:${id}`);
+      await this.api.request({ method, url: '/me/library', params: { uris: uris.join(',') } });
+    }
+    return true;
+  }
+
   async saveTracks(ids: string[]) {
-    const response = await this.api.put('/me/tracks', { ids });
-    return response.status === 200;
+    return this.modifyLibrary('put', 'track', ids);
   }
 
   async removeSavedTracks(ids: string[]) {
-    const response = await this.api.delete('/me/tracks', { data: { ids } });
-    return response.status === 200;
+    return this.modifyLibrary('delete', 'track', ids);
   }
 
   async checkSavedTracks(ids: string[]) {
-    const response = await this.api.get('/me/tracks/contains', {
-      params: { ids: ids.join(',') }
-    });
-    return response.data;
+    const results: boolean[] = [];
+    for (let i = 0; i < ids.length; i += LIBRARY_BATCH_SIZE) {
+      const uris = ids.slice(i, i + LIBRARY_BATCH_SIZE).map(id => `spotify:track:${id}`);
+      const response = await this.api.get('/me/library/contains', {
+        params: { uris: uris.join(',') }
+      });
+      results.push(...response.data);
+    }
+    return results;
   }
 
   async getSavedAlbums(limit: number = 50, offset: number = 0) {
@@ -278,13 +309,11 @@ export class SpotifyService {
   }
 
   async saveAlbums(ids: string[]) {
-    const response = await this.api.put('/me/albums', { ids });
-    return response.status === 200;
+    return this.modifyLibrary('put', 'album', ids);
   }
 
   async removeSavedAlbums(ids: string[]) {
-    const response = await this.api.delete('/me/albums', { data: { ids } });
-    return response.status === 200;
+    return this.modifyLibrary('delete', 'album', ids);
   }
 
   // ============ ARTISTS ============

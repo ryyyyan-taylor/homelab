@@ -148,7 +148,7 @@ export function CombinedPlaylist() {
                   <div className="flex-1 min-w-0">
                     <div className="text-white truncate">{playlist.name}</div>
                     <div className="text-spotify-gray-100 text-sm">
-                      {playlist.tracks.total} tracks
+                      {playlist.tracks?.total ?? 0} tracks
                     </div>
                   </div>
                   {config?.playlist?.playlist_id === playlist.id && (
