@@ -150,7 +150,7 @@ async def run_job(job: dict):
     tracks: list[Track] = job["tracks"]
     work_dir = job_dir(job["id"]) / "tracks"
     work_dir.mkdir(exist_ok=True)
-    downloaded: list[Path] = []
+    downloaded: list[tuple[Path, str]] = []
     failed: list[str] = []
 
     update_job(job, status="downloading", startedAt=time.time(), message="Starting...")
@@ -162,11 +162,12 @@ async def run_job(job: dict):
         async with slots:
             if job.get("cancelled"):
                 return
-            label = f"{', '.join(track.artists)} - {track.title}"
+            label = f"{track.title} - {', '.join(track.artists)}"
             update_job(job, currentTrack=label)
             started = time.time()
             try:
-                downloaded.append(await asyncio.to_thread(download_track, track, i, work_dir))
+                mp3 = await asyncio.to_thread(download_track, track, i, work_dir)
+                downloaded.append((mp3, label))
                 print(f"[{job['id']}] {i}/{len(tracks)} {label} ({time.time() - started:.1f}s)", flush=True)
             except Exception as exc:
                 print(f"[{job['id']}] failed {label}: {exc}", flush=True)
@@ -187,8 +188,15 @@ async def run_job(job: dict):
 
     def build_zip():
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zf:
-            for mp3 in downloaded:
-                zf.write(mp3, arcname=mp3.name)
+            used: set[str] = set()
+            for mp3, name in downloaded:
+                arcname = f"{sanitize_filename(name)}.mp3"
+                n = 2
+                while arcname.lower() in used:
+                    arcname = f"{sanitize_filename(name)} ({n}).mp3"
+                    n += 1
+                used.add(arcname.lower())
+                zf.write(mp3, arcname=arcname)
                 mp3.unlink()
             if failed:
                 zf.writestr("failed.txt", "\n".join(failed) + "\n")
