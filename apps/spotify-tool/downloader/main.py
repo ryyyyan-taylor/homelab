@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -27,6 +28,7 @@ MIN_FREE_BYTES = int(float(os.environ.get("MIN_FREE_GB", "5")) * 1024**3)
 ESTIMATED_TRACK_BYTES = 10 * 1024**2
 CLEANUP_INTERVAL_SECONDS = 3600
 DURATION_TOLERANCE_SECONDS = 10
+PEAK_TARGET_DB = -1.0
 TRACK_CONCURRENCY = int(os.environ.get("TRACK_CONCURRENCY", "4"))
 EXTRACT_CONCURRENCY = int(os.environ.get("EXTRACT_CONCURRENCY", "2"))
 
@@ -112,6 +114,25 @@ def find_video_id(track: Track) -> Optional[str]:
     return None
 
 
+def peak_db(path: Path) -> float:
+    result = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-nostats", "-i", str(path),
+         "-af", "astats=measure_perchannel=none:measure_overall=Peak_level", "-f", "null", "-"],
+        capture_output=True, text=True, check=True,
+    )
+    return float(re.findall(r"Peak level dB: (-?[\d.]+|-inf)", result.stderr)[-1])
+
+
+# Opus decodes of loudly mastered tracks overshoot 0dBFS and clip on playback
+def encode_mp3(source: Path, dest: Path):
+    gain = min(0.0, PEAK_TARGET_DB - peak_db(source))
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
+         "-af", f"volume={gain:.2f}dB", "-c:a", "libmp3lame", "-b:a", "320k", str(dest)],
+        check=True,
+    )
+
+
 def download_track(track: Track, index: int, dest: Path) -> Path:
     video_id = find_video_id(track)
     if not video_id:
@@ -125,16 +146,16 @@ def download_track(track: Track, index: int, dest: Path) -> Path:
         "noplaylist": True,
         "quiet": True,
         "noprogress": True,
-        "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "320"}],
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
         with extract_slots:
             info = ydl.extract_info(source, download=False, process=False)
-        ydl.process_ie_result(info, download=True)
+        info = ydl.process_ie_result(info, download=True)
 
+    audio = Path(info["requested_downloads"][0]["filepath"])
     mp3 = base.with_suffix(".mp3")
-    if not mp3.exists():
-        raise RuntimeError("no audio produced")
+    encode_mp3(audio, mp3)
+    audio.unlink()
 
     tags = EasyID3()
     tags["title"] = track.title
