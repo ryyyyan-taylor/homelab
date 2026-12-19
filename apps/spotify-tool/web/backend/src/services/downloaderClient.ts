@@ -10,6 +10,13 @@ export interface DownloadTrack {
   title: string;
   artists: string[];
   album?: string;
+  albumArtists?: string[];
+  releaseDate?: string;
+  trackNumber?: number;
+  discNumber?: number;
+  totalTracks?: number;
+  isrc?: string;
+  imageUrl?: string;
   durationMs?: number;
 }
 

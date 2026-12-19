@@ -35,6 +35,13 @@ router.post('/playlist/:id', async (req: AuthenticatedRequest, res) => {
           title: track.name,
           artists: track.artists.map((a: any) => a.name),
           album: track.album?.name,
+          albumArtists: track.album?.artists?.map((a: any) => a.name),
+          releaseDate: track.album?.release_date,
+          trackNumber: track.track_number,
+          discNumber: track.disc_number,
+          totalTracks: track.album?.total_tracks,
+          isrc: track.external_ids?.isrc,
+          imageUrl: track.album?.images?.[0]?.url,
           durationMs: track.duration_ms
         });
       }

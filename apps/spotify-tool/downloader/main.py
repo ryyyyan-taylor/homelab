@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.request
 import uuid
 import zipfile
 from importlib.metadata import version
@@ -15,7 +16,7 @@ from typing import Optional
 import yt_dlp
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
-from mutagen.easyid3 import EasyID3
+from mutagen.id3 import APIC, ID3, TALB, TDRC, TIT2, TPE1, TPE2, TPOS, TRCK, TSRC
 from pydantic import BaseModel
 from ytmusicapi import YTMusic
 
@@ -45,6 +46,13 @@ class Track(BaseModel):
     title: str
     artists: list[str]
     album: Optional[str] = None
+    albumArtists: Optional[list[str]] = None
+    releaseDate: Optional[str] = None
+    trackNumber: Optional[int] = None
+    discNumber: Optional[int] = None
+    totalTracks: Optional[int] = None
+    isrc: Optional[str] = None
+    imageUrl: Optional[str] = None
     durationMs: Optional[int] = None
 
 
@@ -133,6 +141,32 @@ def encode_mp3(source: Path, dest: Path):
     )
 
 
+def write_tags(mp3: Path, track: Track):
+    tags = ID3()
+    tags.add(TIT2(encoding=3, text=track.title))
+    tags.add(TPE1(encoding=3, text=", ".join(track.artists)))
+    if track.album:
+        tags.add(TALB(encoding=3, text=track.album))
+    if track.albumArtists:
+        tags.add(TPE2(encoding=3, text=", ".join(track.albumArtists)))
+    if track.releaseDate:
+        tags.add(TDRC(encoding=3, text=track.releaseDate))
+    if track.trackNumber:
+        tags.add(TRCK(encoding=3, text=f"{track.trackNumber}/{track.totalTracks}" if track.totalTracks else str(track.trackNumber)))
+    if track.discNumber:
+        tags.add(TPOS(encoding=3, text=str(track.discNumber)))
+    if track.isrc:
+        tags.add(TSRC(encoding=3, text=track.isrc))
+    if track.imageUrl:
+        try:
+            with urllib.request.urlopen(track.imageUrl, timeout=15) as resp:
+                cover = resp.read()
+            tags.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover", data=cover))
+        except OSError as exc:
+            print(f"cover art failed for {track.title}: {exc}", flush=True)
+    tags.save(mp3, v1=2, v2_version=3)
+
+
 def download_track(track: Track, index: int, dest: Path) -> Path:
     video_id = find_video_id(track)
     if not video_id:
@@ -157,13 +191,7 @@ def download_track(track: Track, index: int, dest: Path) -> Path:
     encode_mp3(audio, mp3)
     audio.unlink()
 
-    tags = EasyID3()
-    tags["title"] = track.title
-    tags["artist"] = track.artists
-    if track.album:
-        tags["album"] = track.album
-    tags["tracknumber"] = str(index)
-    tags.save(mp3)
+    write_tags(mp3, track)
     return mp3
 
 
